@@ -1,9 +1,9 @@
-"""Tests for numcompute.rank. Expected values are worked out by hand."""
+"""Tests for numcompute_stream.rank. Expected values are worked out by hand."""
 
 import numpy as np
 import pytest
 
-from numcompute.rank import percentile, rank
+from numcompute_stream.rank import percentile, rank
 
 MODES = ["linear", "lower", "higher", "midpoint"]
 

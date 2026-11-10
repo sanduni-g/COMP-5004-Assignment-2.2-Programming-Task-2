@@ -1,8 +1,8 @@
 """
-NumCompute: a modular scientific computing toolkit built on plain Python and NumPy.
+NumCompute-Stream: a modular scientific computing toolkit built on plain Python and NumPy.
 
-The public API is organised by submodule: use ``numcompute.<module>``, e.g.
-``from numcompute import stats`` then ``stats.mean(X)``. 
+The public API is organised by submodule: use ``numcompute_stream.<module>``, e.g.
+``from numcompute_stream import stats`` then ``stats.mean(X)``.
 Names are not re-exported at the top level, which avoids clashes such as 
 the ``rank`` module and the ``rank`` function.
 
@@ -18,6 +18,7 @@ from . import (
     rank,
     sort_search,
     stats,
+    tree,
     utils,
 )
 
@@ -32,5 +33,6 @@ __all__ = [
     "rank",
     "sort_search",
     "stats",
+    "tree",
     "utils",
 ]

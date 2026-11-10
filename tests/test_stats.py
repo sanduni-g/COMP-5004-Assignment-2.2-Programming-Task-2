@@ -1,12 +1,12 @@
-"""Tests for numcompute.stats. Expected values are worked out by hand."""
+"""Tests for numcompute_stream.stats. Expected values are worked out by hand."""
 
 import warnings
 
 import numpy as np
 import pytest
 
-from numcompute import stats
-from numcompute.stats import RunningStats
+from numcompute_stream import stats
+from numcompute_stream.stats import RunningStats
 
 NAN = np.nan
 

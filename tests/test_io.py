@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from numcompute import io as nc_io
+from numcompute_stream import io as nc_io
 
 
 def write(tmp_path, text, name="d.csv"):
@@ -156,7 +156,7 @@ def test_read_header(tmp_path):
 
 
 def test_mixed_csv_split_feeds_scaler_and_encoder(tmp_path):
-    from numcompute.preprocessing import (
+    from numcompute_stream.preprocessing import (
         OneHotEncoder, SimpleImputer, StandardScaler,
     )
     text = "age,city,score\n30,Adl,1.5\n,Syd,2.5\n41,Adl,NA\n25,Syd,3\n"

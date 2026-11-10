@@ -1,10 +1,10 @@
-"""Tests for numcompute.benchmarking."""
+"""Tests for numcompute_stream.benchmarking."""
 
 import numpy as np
 import pytest
 
-from numcompute import rank, sort_search, stats
-from numcompute.benchmarking import (
+from numcompute_stream import rank, sort_search, stats
+from numcompute_stream.benchmarking import (
     _loop_average_rank,
     _loop_binary_search,
     _loop_column_vars,

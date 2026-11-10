@@ -1,9 +1,9 @@
-"""Tests for numcompute.pipeline."""
+"""Tests for numcompute_stream.pipeline."""
 
 import numpy as np
 import pytest
 
-from numcompute.pipeline import FeatureUnion, Pipeline
+from numcompute_stream.pipeline import FeatureUnion, Pipeline
 
 
 class Shift:

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from numcompute.utils import (
+from numcompute_stream.utils import (
     as_float_array, batch_iter, euclidean_distance, log_softmax, logsumexp,
     manhattan_distance, pairwise_diff, relu, sigmoid, softmax,
 )

@@ -25,7 +25,7 @@ source .venv/bin/activate
 pip install .
 ```
 
-Modules are used through their namespace, for example `from numcompute import stats`, then `stats.mean(X)`.
+Modules are used through their namespace, for example `from numcompute_stream import stats`, then `stats.mean(X)`.
 
 ### Development setup
 
@@ -44,9 +44,9 @@ The examples use the Palmer Penguins file in `demo/data/penguins.csv` and are ru
 
 ```python
 import numpy as np
-from numcompute import io
-from numcompute.pipeline import Pipeline
-from numcompute.preprocessing import OneHotEncoder, SimpleImputer, StandardScaler
+from numcompute_stream import io
+from numcompute_stream.pipeline import Pipeline
+from numcompute_stream.preprocessing import OneHotEncoder, SimpleImputer, StandardScaler
 
 # Numeric columns become floats (blank fields are NaN), text columns stay strings.
 X_num, X_cat = io.load_mixed_csv("demo/data/penguins.csv", numeric_cols=[2, 3, 4, 5],
@@ -64,7 +64,7 @@ H = OneHotEncoder().fit_transform(X_cat) # (344, 9): one 0/1 column per category
 ### Statistics
 
 ```python
-from numcompute import stats
+from numcompute_stream import stats
 
 stats.mean(X_num, axis=0)                     # [nan nan nan nan]  NaN propagates by default
 stats.mean(X_num, axis=0, nan_policy="omit")  # [43.92 17.15 200.92 4201.75]
@@ -75,7 +75,7 @@ counts, edges = stats.histogram(X_num[:, 2], bins=5)  # NaN is dropped; 6 edges
 ### Sorting, searching and ranking
 
 ```python
-from numcompute import rank, sort_search
+from numcompute_stream import rank, sort_search
 
 v = np.array([3.0, 9.0, 1.0, 9.0, 4.0])
 sort_search.topk(v, 2)                          # (array([9., 9.]), array([3, 1]))
@@ -91,7 +91,7 @@ rank.percentile(v, [25, 50], interpolation="midpoint")  # [3. 4.]
 ### Metrics, gradients and stable functions
 
 ```python
-from numcompute import metrics, optim, utils
+from numcompute_stream import metrics, optim, utils
 
 metrics.accuracy([0, 1, 1, 0], [0, 1, 0, 0])          # 0.75
 metrics.confusion_matrix([0, 1, 1, 0], [0, 1, 0, 0])  # [[2 0]
@@ -129,12 +129,12 @@ Conventions shared across the package:
 
 ## Performance
 
-`numcompute.benchmarking` times each vectorised function against a plain Python loop that computes the same result with the same time complexity, so the difference comes from vectorisation. Both results are checked to agree before timing, inputs come from a fixed seed, and each time is the fastest of several rounds.
+`numcompute_stream.benchmarking` times each vectorised function against a plain Python loop that computes the same result with the same time complexity, so the difference comes from vectorisation. Both results are checked to agree before timing, inputs come from a fixed seed, and each time is the fastest of several rounds.
 
 The table below is the output of the benchmark section in [`demo/quickstart.ipynb`](demo/quickstart.ipynb) (`run_all(repeat=3)`). The same benchmarks can also be run from a terminal, which additionally shows how the speedup grows with input size:
 
 ```bash
-python -m numcompute.benchmarking
+python -m numcompute_stream.benchmarking
 ```
 
 Environment: Python 3.15.1, NumPy 2.5.4, macOS 26.5.1 (Apple silicon, arm64), 15 CPU cores.

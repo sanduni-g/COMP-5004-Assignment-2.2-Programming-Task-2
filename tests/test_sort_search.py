@@ -1,9 +1,9 @@
-"""Tests for numcompute.sort_search. Expected values are worked out by hand."""
+"""Tests for numcompute_stream.sort_search. Expected values are worked out by hand."""
 
 import numpy as np
 import pytest
 
-from numcompute.sort_search import (
+from numcompute_stream.sort_search import (
     binary_search,
     multi_key_sort,
     quickselect,

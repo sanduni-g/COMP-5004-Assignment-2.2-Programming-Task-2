@@ -1,6 +1,6 @@
 """Micro-benchmark harness comparing vectorised NumPy code with Python loops.
 
-Run ``python -m numcompute.benchmarking`` to perform the benchmarks. 
+Run ``python -m numcompute_stream.benchmarking`` to perform the benchmarks.
 Inputs come from a fixed random seed, so every run times the same data.
 
 Each loop version does the same calculation as its NumPy counterpart with the

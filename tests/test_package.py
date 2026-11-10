@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-import numcompute
+import numcompute_stream
 
 MODULES = [
     "benchmarking",
@@ -16,11 +16,12 @@ MODULES = [
     "rank",
     "sort_search",
     "stats",
+    "tree",
     "utils",
 ]
 
 
 @pytest.mark.parametrize("name", MODULES)
 def test_module_is_importable(name):
-    module = importlib.import_module(f"numcompute.{name}")
-    assert getattr(numcompute, name) is module
+    module = importlib.import_module(f"numcompute_stream.{name}")
+    assert getattr(numcompute_stream, name) is module

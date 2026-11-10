@@ -3,9 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "numcompute"
+name = "numcompute-stream"
 version = "0.1.0"
-description = "A modular scientific computing toolkit built on plain Python and NumPy."
+description = "A modular, decision tree-based streaming ML framework built on NumPy and matplotlib."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
@@ -13,13 +13,13 @@ authors = [
     { name = "Sanduni Galagoda", email = "a3228913@adelaide.edu.au" },
     { name = "Danushi Jayasekara", email = "a3223630@adelaide.edu.au" }
 ]
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=1.24", "matplotlib>=3.7"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 
 [tool.setuptools]
-packages = ["numcompute"]
+packages = ["numcompute_stream"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

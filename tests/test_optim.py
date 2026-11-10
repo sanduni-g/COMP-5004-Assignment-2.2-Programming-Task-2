@@ -1,9 +1,9 @@
-"""Tests for numcompute.optim."""
+"""Tests for numcompute_stream.optim."""
 
 import numpy as np
 import pytest
 
-from numcompute.optim import grad, jacobian, line_search
+from numcompute_stream.optim import grad, jacobian, line_search
 
 
 def square_sum(x):
