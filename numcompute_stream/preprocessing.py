@@ -13,6 +13,9 @@ run ``SimpleImputer`` first.
 
 ``SimpleImputer`` fills in the NaN values.
 
+Every transformer also has ``partial_fit(X_chunk)`` for streaming: the
+learned statistics are updated from each chunk without revisiting old data.
+
 ``OneHotEncoder`` does not accept NaN as a category. ``fit`` raises an
 error, and at ``transform`` time a NaN is treated as an unseen category.
 """
@@ -26,6 +29,7 @@ __all__ = [
     "StandardScaler",
     "MinMaxScaler",
     "SimpleImputer",
+    "Imputer",
     "OneHotEncoder",
 ]
 
@@ -142,6 +146,66 @@ class StandardScaler(_Transformer):
         std = np.where(all_nan, 1.0, _nan_stat(np.nanstd, X))
         self.scale_ = np.where(std == 0, 1.0, std)
         self.n_features_in_ = X.shape[1]
+        # running state so that partial_fit can continue after fit
+        self.n_samples_seen_ = (~np.isnan(X)).sum(axis=0)
+        self._m2 = np.where(all_nan, 0.0, std**2 * self.n_samples_seen_)
+        return self
+
+    def partial_fit(self, X):
+        """Update the mean and std with a chunk (Welford/Chan merge).
+
+        Parameters
+        ----------
+        X : array_like, shape (n_chunk, n_features)
+            May have 0 rows (ignored). The first call fixes ``n_features_in_``.
+
+        Returns
+        -------
+        self
+
+        Shapes
+        ------
+        in: (b, d); ``mean_``, ``scale_`` and ``n_samples_seen_`` are (d,)
+
+        Raises
+        ------
+        TypeError : non-numeric X.
+        ValueError : X not 2-D, or feature count differs from earlier chunks.
+
+        Notes
+        -----
+        The chunk mean and sum of squared deviations are merged with the
+        stored ones by the parallel formula
+        ``M2 = M2_a + M2_b + delta**2 * n_a * n_b / n``, so the result matches
+        ``fit`` on all data seen (up to rounding) and stays accurate when the
+        mean is large. NaNs are skipped per feature; a feature with no
+        values yet keeps mean 0 and scale 1, and a zero-variance feature
+        keeps scale 1. Time O(b*d), space O(d).
+        """
+        X = _check_2d(X, allow_empty=True)
+        if not hasattr(self, "n_features_in_"):
+            d = X.shape[1]
+            self.n_features_in_ = d
+            self.n_samples_seen_ = np.zeros(d, dtype=np.int64)
+            self.mean_ = np.zeros(d)
+            self._m2 = np.zeros(d)
+            self.scale_ = np.ones(d)
+        else:
+            self._check_features(X)
+        if X.shape[0] == 0:
+            return self
+        n_b = (~np.isnan(X)).sum(axis=0)
+        mean_b = np.where(n_b > 0, _nan_stat(np.nanmean, X), 0.0)
+        m2_b = np.nansum((X - mean_b) ** 2, axis=0)
+        n_a = self.n_samples_seen_
+        n = n_a + n_b
+        safe_n = np.where(n == 0, 1, n)
+        delta = mean_b - self.mean_
+        self.mean_ = self.mean_ + delta * (n_b / safe_n)
+        self._m2 = self._m2 + m2_b + delta**2 * (n_a * n_b / safe_n)
+        self.n_samples_seen_ = n
+        std = np.sqrt(self._m2 / safe_n)
+        self.scale_ = np.where(std == 0, 1.0, std)
         return self
 
     def transform(self, X):
@@ -278,6 +342,61 @@ class MinMaxScaler(_Transformer):
         self.scale_ = (high - low) / span
         self.min_ = low - self.data_min_ * self.scale_
         self.n_features_in_ = X.shape[1]
+        self._seen = ~all_nan
+        return self
+
+    def partial_fit(self, X):
+        """Widen the learned min and max with a chunk.
+
+        Parameters
+        ----------
+        X : array_like, shape (n_chunk, n_features)
+            May have 0 rows (ignored). NaNs are ignored.
+
+        Returns
+        -------
+        self
+
+        Shapes
+        ------
+        in: (b, d); fitted arrays have shape (d,)
+
+        Raises
+        ------
+        TypeError : non-numeric X.
+        ValueError : X not 2-D, or feature count differs from earlier chunks.
+
+        Notes
+        -----
+        After all chunks the result equals ``fit`` on the concatenated data.
+        A feature with no values yet keeps min 0 and max 1. Output for
+        earlier chunks transformed before a range widened is not revised.
+        Time O(b*d), space O(d).
+        """
+        X = _check_2d(X, allow_empty=True)
+        if not hasattr(self, "n_features_in_"):
+            d = X.shape[1]
+            self.n_features_in_ = d
+            self._seen = np.zeros(d, dtype=bool)
+            self.data_min_ = np.zeros(d)
+            self.data_max_ = np.ones(d)
+        else:
+            self._check_features(X)
+        if X.shape[0] == 0:
+            return self
+        has_value = ~np.isnan(X).all(axis=0)
+        b_min = np.where(has_value, _nan_stat(np.nanmin, X), 0.0)
+        b_max = np.where(has_value, _nan_stat(np.nanmax, X), 1.0)
+        first = has_value & ~self._seen
+        both = has_value & self._seen
+        self.data_min_ = np.where(first, b_min, np.where(both, np.minimum(self.data_min_, b_min), self.data_min_))
+        self.data_max_ = np.where(first, b_max, np.where(both, np.maximum(self.data_max_, b_max), self.data_max_))
+        self._seen = self._seen | has_value
+        low, high = self.feature_range
+        span = self.data_max_ - self.data_min_
+        span = np.where(span == 0, 1.0, span)
+        self.scale_ = (high - low) / span
+        self.min_ = low - self.data_min_ * self.scale_
         return self
 
     def transform(self, X):
@@ -348,6 +467,11 @@ class SimpleImputer(_Transformer):
     fill_value : float, default 0.0
         Used for ``"constant"``, and as the fallback for a column that is
         entirely NaN under ``"mean"`` / ``"median"``.
+    max_samples : int, default 10000
+        Streaming only: for ``"median"``, ``partial_fit`` keeps the most
+        recent ``max_samples`` non-NaN values per feature, so the streamed
+        median is exact until that many values have been seen and a
+        recent-window median afterwards. ``"mean"`` is always exact.
 
     Attributes
     ----------
@@ -361,14 +485,87 @@ class SimpleImputer(_Transformer):
 
     _STRATEGIES = ("mean", "median", "constant")
 
-    def __init__(self, strategy="mean", fill_value=0.0):
+    def __init__(self, strategy="mean", fill_value=0.0, max_samples=10_000):
         if strategy not in self._STRATEGIES:
             raise ValueError(
                 f"strategy must be one of {self._STRATEGIES}, "
                 f"got {strategy!r}"
             )
+        if not isinstance(max_samples, (int, np.integer)) or max_samples < 1:
+            raise ValueError(
+                f"max_samples must be a positive int, got {max_samples!r}"
+            )
         self.strategy = strategy
         self.fill_value = fill_value
+        self.max_samples = int(max_samples)
+
+    def _reset_state(self, d):
+        self.n_features_in_ = d
+        self._count = np.zeros(d, dtype=np.int64)
+        self._mean = np.zeros(d)
+        self._values = [np.empty(0) for _ in range(d)]
+        self.statistics_ = np.full(d, float(self.fill_value))
+
+    def _absorb(self, X):
+        """Fold a chunk into the running count/mean (and recent values)."""
+        n_b = (~np.isnan(X)).sum(axis=0)
+        mean_b = np.where(n_b > 0, _nan_stat(np.nanmean, X), 0.0)
+        n = self._count + n_b
+        self._mean = self._mean + (mean_b - self._mean) * (n_b / np.where(n == 0, 1, n))
+        self._count = n
+        if self.strategy == "median":
+            for j in range(X.shape[1]):
+                col = X[:, j]
+                merged = np.concatenate([self._values[j], col[~np.isnan(col)]])
+                self._values[j] = merged[-self.max_samples:]
+
+    def _refresh_statistics(self):
+        fallback = float(self.fill_value)
+        if self.strategy == "constant":
+            stats = np.full(self.n_features_in_, fallback)
+        elif self.strategy == "mean":
+            stats = np.where(self._count > 0, self._mean, fallback)
+        else:
+            stats = np.array([np.median(v) if v.size else fallback for v in self._values])
+        self.statistics_ = stats
+
+    def partial_fit(self, X):
+        """Update the replacement values with a chunk.
+
+        Parameters
+        ----------
+        X : array_like, shape (n_chunk, n_features)
+            May have 0 rows (ignored). NaNs are skipped when learning.
+
+        Returns
+        -------
+        self
+
+        Shapes
+        ------
+        in: (b, d); ``statistics_`` has shape (d,)
+
+        Raises
+        ------
+        TypeError : non-numeric X.
+        ValueError : X not 2-D, or feature count differs from earlier chunks.
+
+        Notes
+        -----
+        ``"mean"`` merges chunk means by counts (exact). ``"median"`` uses
+        the recent-values window described in the class docstring.
+        Features with no observed value yet use ``fill_value``.
+        Time O(b*d) for mean, O(b*d + w log w) for median with window w.
+        """
+        X = _check_2d(X, allow_empty=True)
+        if not hasattr(self, "_count"):
+            self._reset_state(X.shape[1])
+        else:
+            self._check_features(X)
+        if X.shape[0]:
+            self._absorb(X)
+            self._refresh_statistics()
+        return self
 
     def fit(self, X):
         """Learn the replacement value for each feature.
@@ -403,8 +600,9 @@ class SimpleImputer(_Transformer):
             stats = _nan_stat(func, X)
             fallback = float(self.fill_value)
             stats = np.where(np.isnan(stats), fallback, stats)
+        self._reset_state(d)
+        self._absorb(X)
         self.statistics_ = stats
-        self.n_features_in_ = d
         return self
 
     def transform(self, X):
@@ -437,6 +635,9 @@ class SimpleImputer(_Transformer):
         X = _check_2d(X, allow_empty=True)
         self._check_features(X)
         return np.where(np.isnan(X), self.statistics_, X)
+
+
+Imputer = SimpleImputer  # spec-friendly alias
 
 
 class OneHotEncoder(_Transformer):
@@ -543,6 +744,66 @@ class OneHotEncoder(_Transformer):
         self.categories_ = np.split(raw.ravel()[first], offsets[1:-1])
         self.n_features_in_ = d
         self.n_output_features_ = int(uniq.size)
+        return self
+
+    def _rebuild(self, categories):
+        """Recompute the lookup tables from a list of sorted category arrays."""
+        vocab = np.unique(np.concatenate(categories))
+        k = vocab.size
+        keys = np.concatenate(
+            [np.searchsorted(vocab, c) + k * j for j, c in enumerate(categories)]
+        )
+        self._vocab = vocab
+        self._keys_sorted = keys
+        self.categories_ = categories
+        self.n_output_features_ = int(keys.size)
+
+    def partial_fit(self, X):
+        """Add any categories in a chunk that have not been seen before.
+
+        Parameters
+        ----------
+        X : array_like, shape (n_chunk, n_features) or (n_chunk,)
+            The first non-empty call behaves like ``fit``.
+
+        Returns
+        -------
+        self
+
+        Shapes
+        ------
+        in: (b, d); ``n_output_features_`` can only grow
+
+        Raises
+        ------
+        ValueError : X not 1-D/2-D, wrong feature count, NaN present, or a
+            text/number mismatch with the categories seen so far.
+
+        Notes
+        -----
+        Categories stay sorted within each feature, so a new category is
+        inserted in sorted position and shifts the later output columns.
+        Re-transform data after a retrain if column positions matter, and
+        use ``handle_unknown="ignore"`` while the stream is still discovering
+        categories. Time O(b*d + K log K) for K total categories.
+        """
+        raw = self._prepare(X)
+        if not hasattr(self, "n_features_in_"):
+            return self.fit(raw)
+        self._check_features(raw)
+        if raw.shape[0] == 0:
+            return self
+        if (self._vocab.dtype.kind in "US") != (raw.dtype.kind in "US"):
+            kind = "text" if self._vocab.dtype.kind in "US" else "numeric"
+            raise ValueError(
+                f"Encoder was fitted on {kind} categories but got dtype {raw.dtype}"
+            )
+        if raw.dtype.kind == "f" and np.isnan(raw).any():
+            raise ValueError(
+                "NaN is not a valid category; impute or drop missing values first"
+            )
+        merged = [np.union1d(c, raw[:, j]) for j, c in enumerate(self.categories_)]
+        self._rebuild(merged)
         return self
 
     def transform(self, X):
