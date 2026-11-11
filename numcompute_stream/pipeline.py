@@ -1,4 +1,6 @@
-"""Transformer/Estimator protocol, Pipeline (Compose) and FeatureUnion."""
+"""Transformer/Estimator protocol, Pipeline (Compose) and FeatureUnion.
+
+Both containers support streaming through ``partial_fit(X_chunk, y_chunk)``."""
 
 import numpy as np
 
@@ -118,6 +120,48 @@ class Pipeline:
             last.fit(Xt)
         return self
 
+    def partial_fit(self, X, y=None):
+        """Update every step with one chunk; returns ``self``.
+
+        Each intermediate step is updated with ``partial_fit(Xt)`` and then
+        used to ``transform`` the chunk, which is passed on. The final step
+        receives ``partial_fit(Xt, y)`` (estimator) or ``partial_fit(Xt)``.
+
+        Parameters
+        ----------
+        X : array_like, shape (n_chunk, n_features)
+        y : array_like, shape (n_chunk,), required for a final estimator
+
+        Raises
+        ------
+        TypeError
+            If a step has no ``partial_fit``; the message names the step.
+        ValueError
+            If ``y`` is missing for a final estimator.
+
+        Notes
+        -----
+        A step such as ``OneHotEncoder`` can change its output width as new
+        categories appear; a downstream model then raises a feature-count
+        error. Time is the sum of the step costs for one chunk.
+        """
+        Xt = X
+        for name, step in self.steps[:-1]:
+            if not _has(step, "partial_fit"):
+                raise TypeError(f"Step '{name}' does not implement partial_fit")
+            step.partial_fit(Xt)
+            Xt = step.transform(Xt)
+        name, last = self.steps[-1]
+        if not _has(last, "partial_fit"):
+            raise TypeError(f"Step '{name}' does not implement partial_fit")
+        if self._final_is_estimator:
+            if y is None:
+                raise ValueError("y is required to partial_fit a final estimator")
+            last.partial_fit(Xt, y)
+        else:
+            last.partial_fit(Xt)
+        return self
+
     def _transform_intermediate(self, X):
         Xt = X
         for _, step in self.steps[:-1]:
@@ -199,6 +243,19 @@ class FeatureUnion:
                     f"Branch '{name}' returned {out.shape[0]} rows, expected {n}"
                 )
         return np.hstack([out for _, out in outputs])
+
+    def partial_fit(self, X, y=None):
+        """Update every branch with one chunk; returns ``self``.
+
+        Raises
+        ------
+        TypeError : if a branch has no ``partial_fit``.
+        """
+        for name, t in self.transformers:
+            if not _has(t, "partial_fit"):
+                raise TypeError(f"Transformer '{name}' does not implement partial_fit")
+            t.partial_fit(X)
+        return self
 
     def fit_transform(self, X, y=None):
         """Fit every branch then return the concatenated output."""
