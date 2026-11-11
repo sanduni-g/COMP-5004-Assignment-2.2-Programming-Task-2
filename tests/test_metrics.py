@@ -163,3 +163,21 @@ def test_auc_non_monotonic_x_raises():
 def test_auc_too_few_points_raises():
     with pytest.raises(ValueError):
         auc([0.0], [1.0])
+
+
+def test_mse_int16_does_not_wrap_around():
+    from numcompute_stream.metrics import mse
+
+    y_true = np.array([30000], dtype=np.int16)
+    y_pred = np.array([-30000], dtype=np.int16)
+    # (30000 - (-30000))**2 = 60000**2 = 3.6e9, far outside int16/int32 range
+    assert mse(y_true, y_pred) == 3_600_000_000.0
+
+
+def test_mse_mixed_int8_and_uint8_is_exact():
+    from numcompute_stream.metrics import mse
+
+    y_true = np.array([100, 100], dtype=np.uint8)
+    y_pred = np.array([-100, 0], dtype=np.int8)
+    # diffs are 200 and 100 -> (40000 + 10000) / 2
+    assert mse(y_true, y_pred) == 25000.0

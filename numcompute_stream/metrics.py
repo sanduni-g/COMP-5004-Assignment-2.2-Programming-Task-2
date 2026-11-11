@@ -133,7 +133,9 @@ def mse(y_true, y_pred):
     y_true, y_pred = _check_pair(y_true, y_pred)
     if not (np.issubdtype(y_true.dtype, np.number) and np.issubdtype(y_pred.dtype, np.number)):
         raise TypeError("mse requires numeric inputs")
-    return float(np.mean((y_true - y_pred) ** 2))
+    # promote to float64 first so integer dtypes cannot wrap around
+    diff = y_true.astype(np.float64) - y_pred.astype(np.float64)
+    return float(np.mean(diff ** 2))
 
 
 def _prf_counts(y_true, y_pred, pos_label):

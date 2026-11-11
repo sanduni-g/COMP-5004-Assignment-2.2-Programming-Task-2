@@ -77,3 +77,14 @@ def test_invalid_input_raises():
         percentile([1, 2, 3], 50, "nearest")
     with pytest.raises(TypeError, match="numeric"):
         rank(["a", "b"])
+
+
+def test_percentile_midpoint_of_huge_values_does_not_overflow():
+    # (1e308 + 1.5e308) overflows; the midpoint is 1.25e308
+    assert percentile([1e308, 1.5e308], 50, "midpoint") == pytest.approx(1.25e308)
+
+
+def test_percentile_linear_across_huge_range_does_not_overflow():
+    # hi - lo = 3e308 overflows; halfway between -1.5e308 and 1.5e308 is 0
+    assert percentile([-1.5e308, 1.5e308], 50) == 0.0
+    assert percentile([-1.5e308, 1.5e308], 75) == pytest.approx(7.5e307)

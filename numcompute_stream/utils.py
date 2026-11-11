@@ -304,7 +304,19 @@ def euclidean_distance(a, b):
     Time O(n*m*d), space O(n*m*d) for the broadcast difference.
     """
     diff = pairwise_diff(a, b)
-    return np.sqrt(np.sum(diff * diff, axis=-1))
+    with np.errstate(over="ignore"):
+        out = np.sqrt(np.sum(diff * diff, axis=-1))
+    bad = ~np.isfinite(out)
+    if bad.any():
+        # squares overflowed: rescale by the largest magnitude, then undo it
+        a2 = np.atleast_2d(as_float_array(a, "a"))
+        b2 = np.atleast_2d(as_float_array(b, "b"))
+        scale = max(np.abs(a2).max(), np.abs(b2).max())
+        if np.isfinite(scale) and scale > 0:
+            small = a2[:, None, :] / scale - b2[None, :, :] / scale
+            rescaled = np.sqrt(np.sum(small * small, axis=-1)) * scale
+            out = np.where(bad & np.isfinite(rescaled), rescaled, out)
+    return out
 
 
 def manhattan_distance(a, b):

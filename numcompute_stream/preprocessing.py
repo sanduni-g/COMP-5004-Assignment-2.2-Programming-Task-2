@@ -208,7 +208,7 @@ class MinMaxScaler(_Transformer):
     Parameters
     ----------
     feature_range : tuple of (float, float), default (0, 1)
-        Target ``(low, high)`` with ``low < high``.
+        Target ``(low, high)``: finite, with ``low < high``.
 
     Attributes
     ----------
@@ -221,7 +221,7 @@ class MinMaxScaler(_Transformer):
 
     Raises
     ------
-    ValueError : (at construction) if ``low >= high`` or not a pair.
+    ValueError : (at construction) if ``low >= high``, a bound is not finite, or not a pair.
     """
 
     def __init__(self, feature_range=(0.0, 1.0)):
@@ -233,6 +233,10 @@ class MinMaxScaler(_Transformer):
                 "feature_range must be a (low, high) pair, "
                 f"got {feature_range!r}"
             ) from None
+        if not (np.isfinite(low) and np.isfinite(high)):
+            raise ValueError(
+                f"feature_range bounds must be finite, got {feature_range}"
+            )
         if not low < high:
             raise ValueError(
                 f"feature_range must satisfy low < high, got {feature_range}"

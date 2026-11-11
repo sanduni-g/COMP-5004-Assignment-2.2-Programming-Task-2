@@ -263,3 +263,14 @@ def test_imputer_and_onehot_accept_non_contiguous_input():
     same = OneHotEncoder().fit_transform(np.ascontiguousarray(C))
     np.testing.assert_array_equal(encoded, same)
     np.testing.assert_array_equal(encoded, [[1, 0, 0, 1], [0, 1, 1, 0]])
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [(0.0, np.inf), (-np.inf, 1.0), (np.nan, 1.0), (0.0, np.nan), (-np.inf, np.inf)],
+)
+def test_minmax_scaler_rejects_nonfinite_bounds(bounds):
+    from numcompute_stream.preprocessing import MinMaxScaler
+
+    with pytest.raises(ValueError, match="finite"):
+        MinMaxScaler(feature_range=bounds)

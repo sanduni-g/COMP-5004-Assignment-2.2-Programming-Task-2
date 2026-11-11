@@ -28,6 +28,17 @@ def _validate(x, h, method):
     return x.astype(float)
 
 
+def _check_effective_step(x, h):
+    """Raise if ``x_i +/- h`` rounds back to ``x_i`` (the step is below the float spacing)."""
+    ineffective = (x + h == x) | (x - h == x)
+    if ineffective.any():
+        i = int(np.flatnonzero(ineffective)[0])
+        raise ValueError(
+            f"h={h} is too small to perturb x[{i}]={x[i]!r}; "
+            "use a larger h for values of this magnitude"
+        )
+
+
 def grad(f, x, h=1e-5, method="central"):
     """Finite-difference gradient of a scalar function.
 
@@ -55,7 +66,8 @@ def grad(f, x, h=1e-5, method="central"):
     Raises
     ------
     ValueError
-        If ``x`` is not a non-empty 1-D array, ``h <= 0`` or ``method`` is unknown.
+        If ``x`` is not a non-empty 1-D array, ``h <= 0``, ``method`` is unknown,
+        or ``h`` is too small to change some ``x[i]`` in floating point.
     TypeError
         If ``x`` is not numeric.
 
@@ -65,6 +77,7 @@ def grad(f, x, h=1e-5, method="central"):
     The loop is over coordinates, with one ``f`` call per coordinate.
     """
     x = _validate(x, h, method)
+    _check_effective_step(x, h)
     g = np.empty_like(x)
     fx = float(f(x)) if method == "forward" else None
     for i in range(x.size):
@@ -103,8 +116,8 @@ def jacobian(F, x, h=1e-5, method="central"):
     Raises
     ------
     ValueError
-        If ``x`` is invalid, ``h <= 0``, ``method`` is unknown, or ``F`` does
-        not return a 1-D array.
+        If ``x`` is invalid, ``h <= 0``, ``method`` is unknown, ``h`` is too
+        small to change some ``x[i]``, or ``F`` does not return a 1-D array.
     TypeError
         If ``x`` is not numeric.
 
@@ -113,6 +126,7 @@ def jacobian(F, x, h=1e-5, method="central"):
     Time: 2n evaluations of ``F`` (central) or n + 1 (forward); space O(m n).
     """
     x = _validate(x, h, method)
+    _check_effective_step(x, h)
     f0 = np.atleast_1d(np.asarray(F(x), dtype=float))
     if f0.ndim != 1:
         raise ValueError(f"F must return a 1-D array, got shape {f0.shape}")

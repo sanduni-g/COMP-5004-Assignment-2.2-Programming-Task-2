@@ -175,3 +175,23 @@ def test_batch_iter_on_strided_and_reversed_input():
     batches = list(batch_iter(X, 2))
     assert [b.shape[0] for b in batches] == [2, 2, 1]
     np.testing.assert_array_equal(np.vstack(batches), X)
+
+
+def test_euclidean_distance_large_finite_values_do_not_overflow():
+    from numcompute_stream.utils import euclidean_distance
+
+    # 3-4-5 triangle scaled by 1e200: squares (1e400) overflow float64
+    d = euclidean_distance([3e200, 0.0], [0.0, 4e200])
+    assert np.isfinite(d).all()
+    np.testing.assert_allclose(d, [[5e200]], rtol=1e-12)
+
+
+def test_euclidean_distance_overflow_fix_keeps_other_entries():
+    from numcompute_stream.utils import euclidean_distance
+
+    a = np.array([[0.0, 0.0], [3e200, 0.0]])
+    b = np.array([[0.0, 4e200], [3.0, 4.0]])
+    d = euclidean_distance(a, b)
+    np.testing.assert_allclose(d[0, 0], 4e200, rtol=1e-12)
+    np.testing.assert_allclose(d[0, 1], 5.0)
+    np.testing.assert_allclose(d[1, 0], 5e200, rtol=1e-12)

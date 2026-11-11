@@ -152,7 +152,12 @@ def percentile(data, q, interpolation="linear"):
     elif interpolation == "higher":
         out = a[hi]
     elif interpolation == "midpoint":
-        out = (a[lo] + a[hi]) / 2.0
+        out = a[lo] / 2.0 + a[hi] / 2.0  # halving first cannot overflow
     else:
-        out = a[lo] + (pos - lo) * (a[hi] - a[lo])
+        frac = pos - lo
+        with np.errstate(over="ignore", invalid="ignore"):
+            out = a[lo] + frac * (a[hi] - a[lo])
+        # hi - lo overflowed for finite endpoints: use the convex form
+        safe = a[lo] * (1.0 - frac) + a[hi] * frac
+        out = np.where(np.isfinite(out), out, safe)
     return out[()]  # 0-d result -> scalar; arrays pass through unchanged

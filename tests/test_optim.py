@@ -113,3 +113,22 @@ def test_line_search_non_descent_direction_raises():
 def test_line_search_shape_mismatch_raises():
     with pytest.raises(ValueError):
         line_search(square_sum, np.array([1.0, 2.0]), np.array([1.0]))
+
+
+@pytest.mark.parametrize("method", ["central", "forward"])
+def test_grad_rejects_ineffective_step(method):
+    # spacing of floats near 1e20 is ~16384, so x +/- 1e-5 rounds back to x
+    with pytest.raises(ValueError, match="too small"):
+        grad(square_sum, np.array([1.0, 1e20]), method=method)
+
+
+def test_jacobian_rejects_ineffective_step():
+    with pytest.raises(ValueError, match="too small"):
+        jacobian(lambda v: np.array([v[0], v[0] ** 2]), np.array([1e20]))
+
+
+def test_grad_with_scaled_step_at_large_x_is_accurate():
+    # f(x) = x^2 at 1e20: derivative 2e20; central differences are exact for a
+    # quadratic, so only round-off remains and a large step keeps it small
+    g = grad(lambda v: float(v[0] ** 2), np.array([1e20]), h=1e10)
+    np.testing.assert_allclose(g, [2e20], rtol=1e-5)
