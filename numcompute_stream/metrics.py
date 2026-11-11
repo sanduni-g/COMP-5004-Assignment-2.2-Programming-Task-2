@@ -1,4 +1,10 @@
-"""Classification and regression metrics: accuracy, precision, recall, F1, confusion matrix, MSE, ROC/AUC."""
+"""Classification and regression metrics: accuracy, precision, recall, F1, confusion matrix, MSE, ROC/AUC.
+
+The functions score one batch. The ``Streaming*`` classes at the bottom score
+a stream: ``update(y_true_chunk, y_pred_chunk)`` adds a chunk, ``result()``
+reads the metric and ``reset()`` starts over. By default they accumulate over
+the whole stream; ``window=N`` restricts them to the most recent N samples.
+"""
 
 import numpy as np
 
@@ -386,3 +392,273 @@ def auc(x, y):
         raise ValueError("x must be monotonic")
     area = np.sum(dx * (y[1:] + y[:-1]) / 2.0)
     return float(abs(area))
+
+
+# --------------------------------------------------------------------------
+# Streaming metrics
+# --------------------------------------------------------------------------
+
+def _check_chunk(y_true, y_other):
+    """Like ``_check_pair`` but returns ``None`` for an empty chunk."""
+    y_true = np.asarray(y_true)
+    y_other = np.asarray(y_other)
+    if y_true.ndim != 1 or y_other.ndim != 1:
+        raise ValueError(
+            f"Expected 1-D arrays, got shapes {y_true.shape} and {y_other.shape}"
+        )
+    if y_true.shape != y_other.shape:
+        raise ValueError(
+            f"Expected shape {y_true.shape} for the second array, got {y_other.shape}"
+        )
+    if y_true.size == 0:
+        return None
+    return y_true, y_other
+
+
+class _StreamingMetric:
+    """Shared ``update`` / ``reset`` / ``result`` protocol and window handling.
+
+    Parameters
+    ----------
+    window : int or None, default None
+        ``None`` accumulates over the entire stream. An int keeps only the
+        most recent ``window`` samples (rolling-window metric).
+    """
+
+    def __init__(self, window=None):
+        if window is not None and (not isinstance(window, (int, np.integer)) or window < 1):
+            raise ValueError(f"window must be a positive int or None, got {window!r}")
+        self.window = window
+        self.reset()
+
+    @property
+    def n_samples_seen(self):
+        """Samples currently contributing to the metric."""
+        return self._n
+
+    def _push_window(self, a, b):
+        self._wa = np.concatenate([self._wa, a])[-self.window:]
+        self._wb = np.concatenate([self._wb, b])[-self.window:]
+        self._n = self._wa.size
+
+    def reset(self):
+        """Forget all samples."""
+        self._n = 0
+        self._wa = np.empty(0)
+        self._wb = np.empty(0)
+        self._reset_state()
+
+    def update(self, y_true_chunk, y_other_chunk):
+        """Add a chunk; returns ``self``. Empty chunks are ignored.
+
+        Raises
+        ------
+        ValueError : inputs not 1-D, or lengths differ.
+        """
+        pair = self._check(y_true_chunk, y_other_chunk)
+        if pair is None:
+            return self
+        a, b = pair
+        if self.window is not None:
+            if self._wa.size == 0:
+                self._wa, self._wb = a[:0], b[:0]
+            self._push_window(a, b)
+        else:
+            self._accumulate(a, b)
+            self._n += a.size
+        return self
+
+    def _check(self, a, b):
+        return _check_chunk(a, b)
+
+    def result(self):
+        """Current value of the metric.
+
+        Raises
+        ------
+        ValueError : if no samples have been seen.
+        """
+        if self._n == 0:
+            raise ValueError("No samples seen yet; call update() first")
+        return self._compute()
+
+
+class StreamingConfusionMatrix(_StreamingMetric):
+    """Confusion matrix that accumulates over chunks (rows true, columns predicted).
+
+    ``result()`` returns ``(labels, matrix)`` where ``labels`` is the sorted
+    array of every class seen so far and ``matrix`` has shape
+    ``(n_classes, n_classes)``. A class that first appears in a later chunk
+    adds a row and column of zeros for the earlier chunks.
+    """
+
+    def _reset_state(self):
+        self._labels = None
+        self._cm = None
+
+    def _accumulate(self, y_true, y_pred):
+        chunk_labels = np.unique(np.concatenate([y_true, y_pred]))
+        if self._labels is None:
+            self._labels = chunk_labels
+            self._cm = confusion_matrix(y_true, y_pred, labels=chunk_labels)
+            return
+        labels = np.union1d(self._labels, chunk_labels)
+        cm = np.zeros((labels.size, labels.size), dtype=np.int64)
+        idx = np.searchsorted(labels, self._labels)
+        cm[np.ix_(idx, idx)] = self._cm
+        self._labels, self._cm = labels, cm + confusion_matrix(y_true, y_pred, labels=labels)
+
+    def _compute(self):
+        if self.window is not None:
+            labels = np.unique(np.concatenate([self._wa, self._wb]))
+            return labels, confusion_matrix(self._wa, self._wb, labels=labels)
+        return self._labels.copy(), self._cm.copy()
+
+
+class _ConfusionBased(_StreamingMetric):
+    """Metrics derived from a (possibly rolling) confusion matrix."""
+
+    def __init__(self, window=None, average="binary", pos_label=1):
+        if average not in ("binary", "macro", "micro", "weighted"):
+            raise ValueError(
+                f"average must be 'binary', 'macro', 'micro' or 'weighted', got {average!r}"
+            )
+        self.average = average
+        self.pos_label = pos_label
+        super().__init__(window)
+
+    def _reset_state(self):
+        self._cmat = StreamingConfusionMatrix(None)
+
+    def _accumulate(self, y_true, y_pred):
+        self._cmat._accumulate(y_true, y_pred)
+
+    def _confusion(self):
+        if self.window is not None:
+            labels = np.unique(np.concatenate([self._wa, self._wb]))
+            return labels, confusion_matrix(self._wa, self._wb, labels=labels)
+        return self._cmat._labels, self._cmat._cm
+
+    def _prf(self, labels, cm):
+        """Per-class (tp, predicted count, true count) as float arrays."""
+        tp = np.diag(cm).astype(float)
+        return tp, cm.sum(axis=0).astype(float), cm.sum(axis=1).astype(float)
+
+    def _per_class(self, tp, predicted, actual):
+        raise NotImplementedError
+
+    def _compute(self):
+        labels, cm = self._confusion()
+        tp, predicted, actual = self._prf(labels, cm)
+        if self.average == "binary":
+            hit = np.flatnonzero(labels == self.pos_label)
+            if hit.size == 0:
+                return 0.0  # positive class never seen: zero-division convention
+            i = hit[0]
+            return float(self._per_class(tp[i:i + 1], predicted[i:i + 1], actual[i:i + 1])[0])
+        if self.average == "micro":
+            return float(self._per_class(tp.sum(keepdims=True), predicted.sum(keepdims=True),
+                                         actual.sum(keepdims=True))[0])
+        per_class = self._per_class(tp, predicted, actual)
+        if self.average == "macro":
+            return float(per_class.mean())
+        return float(np.sum(per_class * actual) / actual.sum())
+
+
+class StreamingAccuracy(_ConfusionBased):
+    """Accuracy over a stream. ``update(y_true, y_pred)``; ``result()`` in [0, 1]."""
+
+    def __init__(self, window=None):
+        super().__init__(window, "micro")
+
+    def _per_class(self, tp, predicted, actual):
+        return _safe_divide(tp, actual)
+
+
+class StreamingPrecision(_ConfusionBased):
+    """Streaming ``TP / (TP + FP)``; ``average`` as in `precision` plus
+    ``'micro'`` and ``'weighted'`` (support-weighted). Zero division gives 0.0."""
+
+    def _per_class(self, tp, predicted, actual):
+        return _safe_divide(tp, predicted)
+
+
+class StreamingRecall(_ConfusionBased):
+    """Streaming ``TP / (TP + FN)``; see `StreamingPrecision` for options."""
+
+    def _per_class(self, tp, predicted, actual):
+        return _safe_divide(tp, actual)
+
+
+class StreamingF1(_ConfusionBased):
+    """Streaming F1 score; see `StreamingPrecision` for options."""
+
+    def _per_class(self, tp, predicted, actual):
+        p = _safe_divide(tp, predicted)
+        r = _safe_divide(tp, actual)
+        return _safe_divide(2 * p * r, p + r)
+
+
+class StreamingAUC(_StreamingMetric):
+    """Binary ROC AUC that accumulates over a stream.
+
+    Parameters
+    ----------
+    window : int or None, default None
+        ``None``: accumulate over the whole stream using fixed-width score
+        histograms (memory independent of stream length; the AUC is exact up
+        to the bin width, and scores tied within a bin count as half).
+        An int: keep the last ``window`` samples and compute the exact AUC.
+    n_bins : int, default 1000
+        Score bins for the accumulating mode.
+    score_range : (float, float), default (0.0, 1.0)
+        Scores outside this range are clipped to the end bins.
+    pos_label : scalar, default 1
+
+    ``update(y_true, y_score)``; ``result()`` raises ``ValueError`` until
+    both classes have been seen.
+    """
+
+    def __init__(self, window=None, n_bins=1000, score_range=(0.0, 1.0), pos_label=1):
+        if not isinstance(n_bins, (int, np.integer)) or n_bins < 1:
+            raise ValueError(f"n_bins must be a positive int, got {n_bins!r}")
+        low, high = float(score_range[0]), float(score_range[1])
+        if not (np.isfinite(low) and np.isfinite(high) and low < high):
+            raise ValueError(f"score_range must be finite with low < high, got {score_range!r}")
+        self.n_bins = int(n_bins)
+        self.score_range = (low, high)
+        self.pos_label = pos_label
+        super().__init__(window)
+
+    def _reset_state(self):
+        self._pos = np.zeros(self.n_bins, dtype=np.int64)
+        self._neg = np.zeros(self.n_bins, dtype=np.int64)
+
+    def _check(self, y_true, y_score):
+        pair = _check_chunk(y_true, y_score)
+        if pair is None:
+            return None
+        t, sc = pair
+        sc = sc.astype(float)
+        if np.isnan(sc).any():
+            raise ValueError("y_score must not contain NaN")
+        return t, sc
+
+    def _accumulate(self, y_true, y_score):
+        low, high = self.score_range
+        scaled = (np.clip(y_score, low, high) - low) / (high - low)
+        idx = np.minimum((scaled * self.n_bins).astype(np.intp), self.n_bins - 1)
+        pos = y_true == self.pos_label
+        self._pos += np.bincount(idx[pos], minlength=self.n_bins)
+        self._neg += np.bincount(idx[~pos], minlength=self.n_bins)
+
+    def _compute(self):
+        if self.window is not None:
+            fpr, tpr, _ = roc_curve(self._wa, self._wb, self.pos_label)
+            return auc(fpr, tpr)
+        n_pos, n_neg = self._pos.sum(), self._neg.sum()
+        if n_pos == 0 or n_neg == 0:
+            raise ValueError("Both positive and negative samples are required for AUC")
+        tpr = np.r_[0.0, np.cumsum(self._pos[::-1]) / n_pos]
+        fpr = np.r_[0.0, np.cumsum(self._neg[::-1]) / n_neg]
+        return auc(fpr, tpr)
