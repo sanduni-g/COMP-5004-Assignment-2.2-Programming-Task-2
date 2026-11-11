@@ -20,6 +20,7 @@ Errors
 """
 
 import warnings
+from collections import deque
 
 import numpy as np
 
@@ -33,6 +34,8 @@ __all__ = [
     "quantile",
     "histogram",
     "RunningStats",
+    "StreamingQuantile",
+    "StreamingHistogram",
 ]
 
 _NAN_POLICIES = ("propagate", "omit", "raise")
@@ -502,6 +505,10 @@ class RunningStats:
         self._n = total
         return self
 
+    def update_stats(self, X_chunk):
+        """Streaming-API name for ``update``; see ``update``."""
+        return self.update(X_chunk)
+
     def _state(self):
         # Returning the arrays (rather than just checking) lets type checkers
         # see that they are no longer None.
@@ -611,3 +618,188 @@ class RunningStats:
         Time and space O(n_features).
         """
         return np.sqrt(self.variance(ddof))
+
+
+class StreamingQuantile:
+    """Quantiles of a stream, optionally over a sliding window.
+
+    Parameters
+    ----------
+    window : int or None, default None
+        If given, only the most recent ``window`` samples are used (sliding
+        window, exact). Otherwise all samples are used.
+    max_samples : int, default 100000
+        Memory cap when ``window`` is None. Once more than ``max_samples``
+        values have arrived, the stored sample is a uniform reservoir sample of
+        the whole stream (Algorithm R), so quantiles become approximate
+        (seeded, reproducible).
+    seed : int or None, default 0
+        Seed for the subsampling.
+
+    Shapes
+    ------
+    ``update_stats(x)``: x is ``(b,)`` or ``(b, n_features)`` flattened to
+    values; ``quantile(q)`` returns a scalar for scalar ``q`` else ``(n_q,)``.
+
+    Notes
+    -----
+    NaNs are skipped. Below the cap the result equals ``np.quantile`` of all
+    values seen (or of the window). Time O(b) per update, O(m log m) per
+    query on m stored values; space O(m).
+    """
+
+    def __init__(self, window=None, max_samples=100_000, seed=0):
+        for name, v in (("window", window), ("max_samples", max_samples)):
+            if v is not None and (not isinstance(v, (int, np.integer)) or v < 1):
+                raise ValueError(f"{name} must be a positive int, got {v!r}")
+        if max_samples is None:
+            raise ValueError("max_samples must be a positive int, got None")
+        self.window = window
+        self.max_samples = int(max_samples)
+        self._rng = np.random.default_rng(seed)
+        self._values = np.empty(0)
+        self._n_seen = 0
+
+    @property
+    def count(self):
+        """Number of non-NaN values seen so far (not the stored count)."""
+        return self._n_seen
+
+    def update_stats(self, X_chunk):
+        """Absorb a chunk of values; returns ``self``."""
+        v = _as_float(X_chunk).ravel()
+        v = v[~np.isnan(v)]
+        if v.size == 0:
+            return self
+        if self.window is not None:
+            self._n_seen += v.size
+            self._values = np.concatenate([self._values, v])[-self.window:]
+            return self
+        # Reservoir sampling (Algorithm R), vectorised over the chunk: value
+        # number i replaces slot j ~ U{0..i} when j < max_samples.
+        room = self.max_samples - self._values.size
+        # (min/max are shadowed by the reducers in this module)
+        take = 0 if room <= 0 else (room if room < v.size else v.size)
+        if take:
+            self._values = np.concatenate([self._values, v[:take]])
+        rest = v[take:]
+        if rest.size:
+            index = self._n_seen + take + np.arange(rest.size)
+            slot = self._rng.integers(0, index + 1)
+            keep = slot < self.max_samples
+            self._values[slot[keep]] = rest[keep]  # later values win on repeats
+        self._n_seen += v.size
+        return self
+
+    update = update_stats
+
+    def quantile(self, q):
+        """Quantile(s) ``q`` in ``[0, 1]`` of the stored values.
+
+        Raises
+        ------
+        ValueError : if ``q`` is outside ``[0, 1]`` or no values were seen.
+        """
+        q = np.asarray(q, dtype=np.float64)
+        if not ((q >= 0) & (q <= 1)).all():
+            raise ValueError("Expected every q in [0, 1]")
+        if self._values.size == 0:
+            raise ValueError("No values seen yet; call update_stats() first")
+        return np.quantile(self._values, q)
+
+    def median(self):
+        """Median of the stored values."""
+        return self.quantile(0.5)
+
+    def reset(self):
+        """Forget everything."""
+        self._values = np.empty(0)
+        self._n_seen = 0
+
+
+class StreamingHistogram:
+    """Fixed-bin histogram updated chunk by chunk, with an optional window.
+
+    Parameters
+    ----------
+    bins : int, default 10
+        Number of equal-width bins.
+    range : (float, float)
+        Lower and upper edge. Required, because a stream cannot know its
+        final min and max; values outside are counted in ``underflow`` and
+        ``overflow`` instead of being dropped silently.
+    window : int or None, default None
+        Keep only the counts of the most recent ``window`` chunks.
+
+    Shapes
+    ------
+    ``update_stats(x)``: any shape, flattened. ``counts`` is ``(bins,)`` and
+    ``edges`` is ``(bins + 1,)``.
+
+    Notes
+    -----
+    NaNs are skipped. The last bin is closed on the right, as in
+    ``histogram``. Time O(b) per update, space O(bins * window).
+    """
+
+    def __init__(self, bins=10, range=None, window=None):
+        if not isinstance(bins, (int, np.integer)) or bins < 1:
+            raise ValueError(f"bins must be a positive int, got {bins!r}")
+        if range is None:
+            raise ValueError("range=(low, high) is required for a streaming histogram")
+        low, high = float(range[0]), float(range[1])
+        if not (np.isfinite(low) and np.isfinite(high) and low < high):
+            raise ValueError(f"range must be finite with low < high, got {range!r}")
+        if window is not None and (not isinstance(window, (int, np.integer)) or window < 1):
+            raise ValueError(f"window must be a positive int or None, got {window!r}")
+        self.bins = int(bins)
+        self.range = (low, high)
+        self.window = window
+        self.edges = np.linspace(low, high, self.bins + 1)
+        self.reset()
+
+    def reset(self):
+        """Forget everything."""
+        self._chunks = deque(maxlen=self.window)
+        self._total = np.zeros(self.bins + 2, dtype=np.int64)
+
+    def update_stats(self, X_chunk):
+        """Add a chunk; returns ``self``."""
+        v = _as_float(X_chunk).ravel()
+        v = v[~np.isnan(v)]
+        low, high = self.range
+        under = int((v < low).sum())
+        over = int((v > high).sum())
+        inside = v[(v >= low) & (v <= high)]
+        counts, _ = np.histogram(inside, bins=self.edges)
+        row = np.concatenate([[under], counts, [over]]).astype(np.int64)
+        if self.window is not None and len(self._chunks) == self.window:
+            self._total -= self._chunks[0]
+        self._chunks.append(row)
+        self._total += row
+        return self
+
+    update = update_stats
+
+    @property
+    def counts(self):
+        """Counts per bin, shape ``(bins,)``."""
+        return self._total[1:-1].copy()
+
+    @property
+    def underflow(self):
+        """Number of values below ``range[0]``."""
+        return int(self._total[0])
+
+    @property
+    def overflow(self):
+        """Number of values above ``range[1]``."""
+        return int(self._total[-1])
+
+    def density(self):
+        """Counts normalised to integrate to 1 (zeros if the histogram is empty)."""
+        c = self.counts.astype(float)
+        total = c.sum()
+        if total == 0:
+            return c
+        return c / (total * np.diff(self.edges))
