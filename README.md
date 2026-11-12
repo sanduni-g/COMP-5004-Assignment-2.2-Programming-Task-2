@@ -1,23 +1,24 @@
-# Code-Cube-COMP-5004-Assignment-2.1-Programming-Task-1
+# NumCompute-Stream
 
-NumCompute — a modular scientific computing toolkit built on plain Python and NumPy.
+A modular, decision tree-based **streaming machine learning framework** built from scratch on NumPy and matplotlib (no scikit-learn or pandas). It extends the NumCompute toolkit from Assignment 2.1 with incremental (`partial_fit` / `update`) versions of every component, a buffered decision tree, a stream trainer, and built-in plots.
 
 ## Overview
 
-NumCompute is a small library of reusable, vectorised building blocks for machine learning workflows. It does not run as an application; you import the modules and call them from Python.
+NumCompute-Stream is a library, not an application: you import the modules and call them from Python.
 
-- `io` and `preprocessing` load CSV data and prepare it (scaling, imputing, encoding).
-- `sort_search`, `rank` and `stats` provide sorting, top-k, ranking and descriptive statistics.
-- `metrics` scores predictions (accuracy, precision, recall, F1, confusion matrix, MSE, ROC/AUC).
-- `optim` estimates gradients and Jacobians with finite differences, and has a backtracking line search.
-- `pipeline` chains steps with `Pipeline` and joins parallel branches with `FeatureUnion`.
-- `utils` and `benchmarking` hold shared helpers and the loop-vs-vectorised timing harness.
+- `io` and `preprocessing` load CSV data and prepare it (scaling, imputing, encoding), with `partial_fit` for streams.
+- `tree` holds `DecisionTreeClassifier` (Gini or entropy, vectorised split search) with **buffered retraining**: `partial_fit` collects chunks and rebuilds the tree once `buffer_size` samples have arrived; between retrains `predict` uses the latest tree.
+- `stream` provides `StreamTrainer` (test-then-train loop with per-chunk logging) and `stream_chunks` (turns a dataset into a stream).
+- `visualise` draws metric-over-time, model-comparison and predictions-vs-truth plots.
+- `metrics` and `stats` have streaming counterparts (`update` / `result` / `reset`, rolling windows, `update_stats`).
+- `pipeline` chains transformers and a model with `Pipeline.partial_fit`.
+- `sort_search`, `rank`, `optim`, `utils` and `benchmarking` are shared building blocks and the loop-vs-vectorised timing harness.
 
-Preprocessing steps follow a common `fit` / `transform` interface and models follow `fit` / `predict`. This lets `Pipeline` run them in order, passing each step's output to the next.
+Preprocessing steps follow `fit` / `transform` / `partial_fit` and models follow `fit` / `partial_fit` / `predict`. This lets `Pipeline` run them in order, passing each step's output to the next.
 
 ## Installation
 
-NumCompute needs Python 3.10 or later and NumPy. From the repository root:
+Needs Python 3.10 or later, NumPy and matplotlib. From the repository root:
 
 ```bash
 python3 -m venv .venv
@@ -34,11 +35,48 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The only runtime dependency is NumPy; `pytest` is the only development dependency.
+Runtime dependencies are NumPy and matplotlib; `pytest` is the only development dependency. To run the demo notebook also install `pip install -e ".[demo]"`.
 
-## Examples
+## Streaming quick start
 
-The examples use the Palmer Penguins file in `demo/data/penguins.csv` and are run from the repository root. The full walkthrough is in [`demo/quickstart.ipynb`](demo/quickstart.ipynb).
+```python
+from numcompute_stream import io
+from numcompute_stream.pipeline import Pipeline
+from numcompute_stream.preprocessing import SimpleImputer, StandardScaler
+from numcompute_stream.stream import StreamTrainer, stream_chunks
+from numcompute_stream.tree import DecisionTreeClassifier
+from numcompute_stream.visualise import plot_metric_over_time
+
+X, text = io.load_mixed_csv("demo/data/penguins.csv", [2, 3, 4, 5], [0, 1, 6], skip_header=1)
+y = text[:, 0]                                            # species
+
+pipe = Pipeline([("impute", SimpleImputer("median")),
+                 ("scale", StandardScaler()),
+                 ("model", DecisionTreeClassifier(max_depth=5, buffer_size=100))])
+
+trainer = StreamTrainer(pipe)
+for X_chunk, y_chunk in stream_chunks(X, y, chunk_size=25, shuffle=True, seed=0):
+    trainer.process_chunk(X_chunk, y_chunk)               # score first, then partial_fit
+
+print(trainer.summary())                                   # cumulative accuracy, retrains, timing, memory
+plot_metric_over_time(trainer.get_history()["cumulative_accuracy"], ylabel="Accuracy",
+                      save_path="accuracy.png")
+```
+
+Without the trainer, use the components directly:
+
+```python
+tree = DecisionTreeClassifier(max_depth=5, buffer_size=500)
+for X_chunk, y_chunk in stream:
+    tree.partial_fit(X_chunk, y_chunk)      # retrains once 500 samples are buffered, then clears the buffer
+tree.predict(X_new)                         # always uses the most recently trained tree
+```
+
+The full walkthrough, with logs and plots, is [`demo/stream_demo.ipynb`](demo/stream_demo.ipynb).
+
+## Examples (batch API)
+
+The examples use the Palmer Penguins file in `demo/data/penguins.csv` and are run from the repository root. The earlier walkthrough is in [`demo/quickstart.ipynb`](demo/quickstart.ipynb).
 
 ### Load, clean and prepare data
 
@@ -110,27 +148,67 @@ utils.softmax(np.array([1000.0, 1001.0, 1002.0]))  # [0.09 0.24 0.67], no overfl
 | Module | Public API |
 |---|---|
 | `io` | `load_csv`, `iter_csv_chunks`, `read_header`, `split_columns`, `load_mixed_csv`, `DEFAULT_MISSING` |
-| `preprocessing` | `StandardScaler`, `MinMaxScaler`, `SimpleImputer`, `OneHotEncoder` (each with `fit`, `transform`, `fit_transform`; scalers also have `inverse_transform`), `NotFittedError` |
+| `preprocessing` | `StandardScaler`, `MinMaxScaler`, `SimpleImputer` (alias `Imputer`), `OneHotEncoder`: `fit`, `partial_fit`, `transform`, `fit_transform` (scalers also `inverse_transform`), `NotFittedError` |
 | `sort_search` | `stable_sort`, `multi_key_sort`, `topk`, `quickselect`, `binary_search` |
 | `rank` | `rank` (`average`, `dense`, `ordinal`), `percentile` (`linear`, `lower`, `higher`, `midpoint`) |
-| `stats` | `mean`, `median`, `var`, `std`, `min`, `max`, `quantile`, `histogram`, `RunningStats` |
-| `metrics` | `accuracy`, `precision`, `recall`, `f1`, `confusion_matrix`, `mse`, `roc_curve`, `auc` |
+| `stats` | `mean`, `median`, `var`, `std`, `min`, `max`, `quantile`, `histogram`; streaming: `RunningStats` (`update` / `update_stats`), `StreamingQuantile`, `StreamingHistogram` |
+| `metrics` | `accuracy`, `precision`, `recall`, `f1`, `confusion_matrix`, `mse`, `roc_curve`, `auc`; streaming (`update`, `result`, `reset`, optional `window`): `StreamingAccuracy`, `StreamingPrecision`, `StreamingRecall`, `StreamingF1`, `StreamingConfusionMatrix`, `StreamingAUC` |
+| `tree` | `DecisionTreeClassifier` (`fit`, `partial_fit`, `predict`, `predict_proba`, `score`; `criterion`, `max_depth`, `min_samples_split`, `max_features`, `buffer_size`), `NotFittedError` |
+| `stream` | `StreamTrainer` (`process_chunk`, `score_chunk`, `fit_chunk`, `run`, `get_history`, `summary`), `stream_chunks` |
+| `visualise` | `plot_metric_over_time`, `compare_models`, `plot_predictions_vs_ground_truth` (all accept `save_path` and `show`) |
 | `optim` | `grad`, `jacobian` (`central` or `forward`), `line_search` |
-| `pipeline` | `Transformer`, `Estimator`, `Pipeline`, `FeatureUnion` |
+| `pipeline` | `Transformer`, `Estimator`, `Pipeline`, `FeatureUnion` (both with `partial_fit`) |
 | `utils` | `as_float_array`, `logsumexp`, `log_softmax`, `softmax`, `sigmoid`, `relu`, `pairwise_diff`, `euclidean_distance`, `manhattan_distance`, `batch_iter` |
-| `benchmarking` | `time_function`, `compare`, `environment_info`, `format_table`, `run_all`, `run_size_sweep` |
+| `benchmarking` | `time_function`, `compare`, `environment_info`, `format_table`, `loop_best_split`, `loop_predict`, `run_all`, `run_size_sweep` |
 
 Conventions shared across the package:
 
 - **Shapes:** 2-D data is `(n_samples, n_features)`. Every docstring lists parameters, return values, shapes, exceptions and time/space complexity.
 - **Axis:** `axis=None` returns a scalar, `axis=0` one value per column `(n_features,)` and `axis=1` one value per row `(n_samples,)`.
-- **NaN:** `stats` functions take `nan_policy="propagate" | "omit" | "raise"`. `topk`, `quickselect`, `rank` and `percentile` raise a `ValueError` on NaN because NaN has no defined order; `stable_sort` and `multi_key_sort` place NaN last.
-- **Errors:** `ValueError` for invalid values or shapes and `TypeError` for wrong types, with a message stating what was expected and what was received. Calling `transform` before `fit` raises `NotFittedError`, a subclass of `ValueError`.
+- **NaN:** `stats` functions take `nan_policy="propagate" | "omit" | "raise"`. `topk`, `quickselect`, `rank` and `percentile` raise a `ValueError` on NaN because NaN has no defined order; `stable_sort` and `multi_key_sort` place NaN last. Streaming scalers and imputers skip NaN per feature, and the tree imputes NaN with the training median.
+- **Errors:** `ValueError` for invalid values or shapes and `TypeError` for wrong types, with a message stating what was expected and what was received. Calling `transform` before `fit` raises `NotFittedError`, a subclass of `ValueError`; predicting with a tree that has not yet been trained raises `tree.NotFittedError`.
+- **Streaming:** every streaming class takes chunks with `partial_fit` (models, transformers) or `update` / `update_stats` (metrics, statistics); empty chunks are ignored and a change of feature count raises `ValueError`.
+
+## Design notes
+
+- **Buffered retraining.** `DecisionTreeClassifier.partial_fit` appends each chunk to a buffer; when it holds at least `buffer_size` samples the tree is rebuilt on the buffered data only and the buffer is cleared. `predict` keeps using the last tree in between. A small buffer adapts quickly to drift but trains on little data; a large one is more stable but slower to adapt (see the benchmark).
+- **Vectorised split search.** Each feature column is sorted once, cumulative class counts give the class counts left and right of every threshold, and the weighted impurity of all thresholds is evaluated in one NumPy pass. Thresholds are midpoints between distinct values; gain ties go to the lowest feature index, then the lowest threshold, so results are deterministic.
+- **Numerical stability.** Running mean/variance use Welford/Chan merging (stable for large offsets); zero-variance features keep scale 1; NaN-only features and empty chunks are handled; entropy avoids `0 * log 0`; MSE and distances promote or rescale to avoid integer and floating-point overflow.
+- **Streaming statistics.** Mean and variance are exact; quantiles are exact in a sliding window or via reservoir sampling beyond `max_samples`; the streaming AUC accumulates score histograms; rolling metrics (`window=N`) use the last N samples.
+
+## Testing
+
+```bash
+pytest                                  # all tests
+pytest tests/test_tree.py tests/test_stream.py -v
+pytest --cov=numcompute_stream --cov-report=term-missing   # needs pytest-cov
+```
+
+The suite has more than 350 tests covering the batch API and the streaming behaviour (buffer filling and retraining, chunk-versus-batch equivalence, NaN and zero-variance chunks, new classes appearing mid-stream, rolling windows, input validation and plotting with a non-interactive backend).
+
+## Project layout
+
+```
+numcompute_stream/   package (tree, stream, visualise, preprocessing, stats, metrics, pipeline, io, ...)
+tests/               unit tests (pytest)
+demo/                stream_demo.ipynb (streaming demo), quickstart.ipynb, data/penguins.csv
+benchmark/           loop-vs-vectorised and buffer_size benchmarks, results/
+```
 
 ## Performance
 
 `numcompute_stream.benchmarking` times each vectorised function against a plain Python loop that computes the same result with the same time complexity, so the difference comes from vectorisation. Both results are checked to agree before timing, inputs come from a fixed seed, and each time is the fastest of several rounds.
 
+**Streaming benchmarks** (see [`benchmark/README.md`](benchmark/README.md) for tables and plots):
+
+```bash
+python benchmark/bench_loop_vs_vectorised.py   # tree split search 17x-248x and predict 4x-13x faster vectorised
+python benchmark/bench_buffer_size.py          # accuracy and retrain time versus buffer_size
+```
+
+On a drifting stream, prequential accuracy peaks at `buffer_size` 250-500 (0.874-0.879) and falls to 0.671 at 4000, while total training time keeps falling as the buffer grows.
+
+**Batch library benchmarks.**
 The table below is the output of the benchmark section in [`demo/quickstart.ipynb`](demo/quickstart.ipynb) (`run_all(repeat=3)`). The same benchmarks can also be run from a terminal, which additionally shows how the speedup grows with input size:
 
 ```bash
