@@ -16,8 +16,10 @@ MODULES = [
     "rank",
     "sort_search",
     "stats",
+    "stream",
     "tree",
     "utils",
+    "visualise",
 ]
 
 
