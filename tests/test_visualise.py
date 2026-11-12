@@ -32,6 +32,11 @@ def test_metric_plot_keeps_nan_as_gap():
     assert np.isnan(y[:2]).all() and y[2] == 0.8
 
 
+def test_metric_plot_x_axis_covers_leading_nan_chunks():
+    fig = plot_metric_over_time([np.nan, np.nan, 0.8, 0.9])
+    assert fig.axes[0].get_xlim() == (-0.5, 3.5)
+
+
 def test_metric_plot_rolling_average_values():
     fig = plot_metric_over_time([1.0, 3.0, 5.0], rolling_window=2)
     smooth = fig.axes[0].lines[1].get_ydata()

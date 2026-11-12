@@ -95,6 +95,7 @@ def plot_metric_over_time(metric_values, title="Metric over time", ylabel="Metri
         smooth = np.divide(num, den, out=np.full(values.size, np.nan), where=den > 0)
         ax.plot(x, smooth, linewidth=2.2, label=f"{rolling_window}-chunk average")
         ax.legend()
+    ax.set_xlim(-0.5, values.size - 0.5)  # keep leading NaN chunks visible as a gap
     ax.set_title(title)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
