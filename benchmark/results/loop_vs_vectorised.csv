@@ -1,0 +1,8 @@
+operation,n,vectorised_ms,loop_ms,speedup
+split search,100,0.1065,1.8515,17.4
+split search,200,0.1424,6.6879,47.0
+split search,400,0.2151,24.6233,114.5
+split search,800,0.3986,99.0468,248.5
+predict,1000,0.2775,1.1261,4.1
+predict,10000,1.0609,11.0075,10.4
+predict,100000,8.6211,111.0952,12.9

@@ -22,6 +22,8 @@ __all__ = [
     "compare",
     "environment_info",
     "format_table",
+    "loop_best_split",
+    "loop_predict",
     "run_all",
     "run_size_sweep",
 ]
@@ -289,6 +291,81 @@ def _loop_softmax(rows):
         total = sum(exps)
         out.append([e / total for e in exps])
     return out
+
+
+def _py_impurity(counts, criterion):
+    total = sum(counts)
+    if total == 0:
+        return 0.0
+    if criterion == "gini":
+        return 1.0 - sum((c / total) ** 2 for c in counts)
+    return -sum((c / total) * math.log2(c / total) for c in counts if c > 0)
+
+
+def loop_best_split(X, y_idx, n_classes, criterion="gini"):
+    """Pure-Python reference for ``DecisionTreeClassifier._best_split``.
+
+    Parameters
+    ----------
+    X : sequence of sequences, shape (n_samples, n_features), no NaN
+    y_idx : sequence of int, shape (n_samples,), values in ``0..n_classes-1``
+    n_classes : int
+    criterion : {"gini", "entropy"}
+
+    Returns
+    -------
+    (feature, threshold, gain) or None
+        Same candidate thresholds (midpoints of consecutive distinct values)
+        and the same tie rule (lowest feature, then lowest threshold).
+
+    Notes
+    -----
+    Time O(n_features * n_thresholds * n): every threshold re-counts all
+    samples, which is the cost the vectorised cumulative-count version avoids.
+    """
+    n = len(y_idx)
+    parent_counts = [0] * n_classes
+    for c in y_idx:
+        parent_counts[c] += 1
+    parent = _py_impurity(parent_counts, criterion)
+    best = None
+    for j in range(len(X[0])):
+        values = sorted({X[i][j] for i in range(n)})
+        best_w, best_thr = None, None
+        for lo, hi in zip(values[:-1], values[1:]):
+            thr = 0.5 * (lo + hi)
+            left, right = [0] * n_classes, [0] * n_classes
+            for i in range(n):
+                if X[i][j] <= thr:
+                    left[y_idx[i]] += 1
+                else:
+                    right[y_idx[i]] += 1
+            w = (sum(left) * _py_impurity(left, criterion)
+                 + sum(right) * _py_impurity(right, criterion)) / n
+            if best_w is None or w < best_w - 1e-12:
+                best_w, best_thr = w, thr
+        if best_w is None:
+            continue
+        gain = parent - best_w
+        if gain >= -1e-12 and (best is None or gain > best[2] + 1e-12):
+            best = (j, best_thr, gain)
+    return best
+
+
+def loop_predict(tree, X):
+    """Predict with a fitted ``DecisionTreeClassifier`` one sample at a time.
+
+    Reference for the vectorised ``predict``, which routes all rows through
+    each node at once. Returns an array of labels, shape ``(n_samples,)``.
+    """
+    X = tree._prepare_predict(X)
+    out = []
+    for row in X:
+        node = tree.root_
+        while node.feature is not None:
+            node = node.left if row[node.feature] <= node.threshold else node.right
+        out.append(tree.classes_[int(np.argmax(node.counts))])
+    return np.array(out)
 
 
 def run_all(seed=0, repeat=5):

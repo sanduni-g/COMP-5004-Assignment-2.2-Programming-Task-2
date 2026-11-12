@@ -44,3 +44,37 @@ def test_loop_versions_match_numcompute():
     loop_index, loop_exists = _loop_binary_search(data, queries)
     np.testing.assert_array_equal(loop_index, index)
     np.testing.assert_array_equal(loop_exists, exists)
+
+
+def test_loop_best_split_matches_vectorised_tree_split():
+    from numcompute_stream.benchmarking import loop_best_split
+    from numcompute_stream.tree import DecisionTreeClassifier, _impurity
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(80, 4))
+    y = (X[:, 2] + 0.5 * rng.normal(size=80) > 0).astype(int)
+    for criterion in ("gini", "entropy"):
+        tree = DecisionTreeClassifier(criterion=criterion)
+        tree.classes_ = np.array([0, 1])
+        parent = float(_impurity(np.bincount(y).astype(float), criterion))
+        vec = tree._best_split(X, y, parent)
+        loop = loop_best_split(X.tolist(), y.tolist(), 2, criterion)
+        assert vec[0] == loop[0]
+        np.testing.assert_allclose(vec[1:], loop[1:])
+
+
+def test_loop_best_split_pure_or_constant_data_returns_none():
+    from numcompute_stream.benchmarking import loop_best_split
+
+    assert loop_best_split([[1.0], [1.0], [1.0]], [0, 1, 0], 2) is None
+
+
+def test_loop_predict_matches_vectorised_predict():
+    from numcompute_stream.benchmarking import loop_predict
+    from numcompute_stream.tree import DecisionTreeClassifier
+
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(120, 3))
+    y = (X[:, 0] * X[:, 1] > 0).astype(int)
+    tree = DecisionTreeClassifier(max_depth=4).fit(X, y)
+    np.testing.assert_array_equal(loop_predict(tree, X), tree.predict(X))
